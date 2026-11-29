@@ -64,6 +64,7 @@ public class AutoExportReceiver extends BroadcastReceiver {
 
         ScheduleManager.setExportedRowCount(context, result.totalRows);
         ScheduleManager.setLastExportMillis(context, System.currentTimeMillis());
+        ScheduleManager.setLastExportFileName(context, name);
         notifySaved(context, result.kept, name);
         return result.kept;
     }

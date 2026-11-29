@@ -4,13 +4,16 @@ import android.Manifest;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.app.TimePickerDialog;
+import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.View;
@@ -31,6 +34,8 @@ import androidx.core.view.WindowInsetsCompat;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -47,6 +52,10 @@ import java.util.Set;
 public class MainActivity extends AppCompatActivity {
 
     private static final int STALE_MINUTES = 30;
+    /** SAF picker request codes. */
+    private static final int REQ_SAVE_EXPORT = 11;
+    private static final int REQ_PICK_EXPORT_FOLDER = 12;
+    private static final String K_NO_CAPTURE_HINT_SHOWN = "no_capture_hint_shown";
 
     private TextView tvStatus;
     private TextView tvScheduleInfo;
@@ -78,6 +87,7 @@ public class MainActivity extends AppCompatActivity {
         Button btnExport = findViewById(R.id.btnExportLog);
         Button btnFilterExport = findViewById(R.id.btnFilterExport);
         Button btnSchedule = findViewById(R.id.btnSchedule);
+        Button btnCopyExport = findViewById(R.id.btnCopyLastExport);
         Button btnClear = findViewById(R.id.btnClearLog);
 
         btnEnable.setOnClickListener(v -> {
@@ -88,6 +98,7 @@ public class MainActivity extends AppCompatActivity {
         btnExport.setOnClickListener(v -> exportFile());
         btnFilterExport.setOnClickListener(v -> showFilterDialog());
         btnSchedule.setOnClickListener(v -> showScheduleDialog());
+        btnCopyExport.setOnClickListener(v -> copyLatestExport());
 
         btnClear.setOnClickListener(v -> showClearDialog());
 
@@ -188,7 +199,11 @@ public class MainActivity extends AppCompatActivity {
 
     private void checkAndPromptIfStale() {
         String lastTimeStr = getLastNotificationTime();
-        if (lastTimeStr != null && isStale(lastTimeStr, STALE_MINUTES)) {
+        if (lastTimeStr == null) {
+            promptIfNoCaptureYet();
+            return;
+        }
+        if (isStale(lastTimeStr, STALE_MINUTES)) {
             new AlertDialog.Builder(this)
                     .setTitle("Notification Access Check")
                     .setMessage("It has been over " + STALE_MINUTES + " minutes since the last "
@@ -204,13 +219,14 @@ public class MainActivity extends AppCompatActivity {
 
     private String getLastNotificationTime() {
         File csvFile = new File(getFilesDir(), "notification_history.csv");
-        if (!csvFile.exists()) return null;
+        boolean hasRows = false;
         String lastTime = null;
         try (BufferedReader reader = new BufferedReader(new FileReader(csvFile))) {
             String line;
             while ((line = reader.readLine()) != null) {
                 line = line.trim();
                 if (line.isEmpty() || line.startsWith("Timestamp") || line.startsWith("\uFEFF")) continue;
+                hasRows = true;
                 if (line.startsWith("\"")) {
                     int endQuote = line.indexOf("\"", 1);
                     if (endQuote > 1) lastTime = line.substring(1, endQuote);
@@ -219,7 +235,33 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception e) {
             e.printStackTrace();
         }
+        // Rows whose timestamp could not be parsed still prove capture works, so fall
+        // back to the file's own modification time instead of reporting "never".
+        if (hasRows && lastTime == null) {
+            lastTime = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+                    .format(new Date(csvFile.lastModified()));
+        }
         return lastTime;
+    }
+
+    /** Shown once until the first notification arrives, so a silent zero-capture state is never mistaken for "working". */
+    private void promptIfNoCaptureYet() {
+        android.content.SharedPreferences p =
+                getSharedPreferences("ui_prefs", MODE_PRIVATE);
+        if (p.getBoolean(K_NO_CAPTURE_HINT_SHOWN, false)) return;
+        p.edit().putBoolean(K_NO_CAPTURE_HINT_SHOWN, true).apply();
+
+        new AlertDialog.Builder(this)
+                .setTitle("\u26A0\uFE0F No notifications captured yet")
+                .setMessage("Nothing has been recorded, so there is no notification history to "
+                        + "export yet.\n\nIf notifications are arriving on this phone, notification "
+                        + "access may not be switched on \u2014 open the settings, find "
+                        + "\u201cNotification Exporter\u201d and turn it ON. Only notifications "
+                        + "posted after access is granted can be captured.")
+                .setPositiveButton("Open Settings", (dialog, which) ->
+                        startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)))
+                .setNegativeButton("OK", null)
+                .show();
     }
 
     private boolean isListenerEnabled() {
@@ -412,6 +454,135 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception e) {
             Toast.makeText(this, "\u274C Share failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    // ------------------------------------------------------------------
+    //  Copy the newest scheduled export out of the app sandbox
+    // ------------------------------------------------------------------
+
+    /** Offers the newest scheduled CSV: save straight to Downloads, or pick another folder. */
+    private void copyLatestExport() {
+        final File latest = ScheduleManager.getLatestExportFile(this);
+        if (latest == null) {
+            Toast.makeText(this, "No scheduled export yet \u2014 run auto-export first.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        new AlertDialog.Builder(this)
+                .setTitle("\uD83D\uDCC1 Copy Latest Export")
+                .setMessage(latest.getName() + "\n\nSaved automatically to the Downloads folder. "
+                        + "Choose another folder if you want it somewhere else.")
+                .setPositiveButton("Save to Downloads", (d, which) ->
+                        startActivityForResult(
+                                new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                        .addCategory(Intent.CATEGORY_OPENABLE)
+                                        .setType("text/csv")
+                                        .putExtra(Intent.EXTRA_TITLE, latest.getName()),
+                                REQ_SAVE_EXPORT))
+                .setNeutralButton("Choose Folder", (d, which) ->
+                        startActivityForResult(
+                                new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),
+                                REQ_PICK_EXPORT_FOLDER))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+
+        File latest = ScheduleManager.getLatestExportFile(this);
+        if (latest == null) {
+            Toast.makeText(this, "Export file is gone.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        if (requestCode == REQ_SAVE_EXPORT) {
+            copyToUri(latest, data.getData());
+        } else if (requestCode == REQ_PICK_EXPORT_FOLDER) {
+            copyIntoTree(latest, data.getData());
+        }
+    }
+
+    private void copyToUri(File source, Uri target) {
+        try (InputStream in = new java.io.FileInputStream(source);
+             OutputStream out = getContentResolver().openOutputStream(target, "wt")) {
+            if (out == null) throw new java.io.IOException("Cannot open the destination file");
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.flush();
+            Toast.makeText(this, "\u2705 Copied to " + displayName(target), Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            e.printStackTrace();
+            Toast.makeText(this, "\u274C Copy failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** Creates the file inside a user-picked folder, adding a suffix if the name is taken. */
+    private void copyIntoTree(File source, Uri treeUri) {
+        try {
+            ContentResolver cr = getContentResolver();
+            String docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri);
+            if (docId == null) throw new java.io.IOException("That folder cannot be written to");
+            Uri dir = android.provider.DocumentsContract
+                    .buildDocumentUriUsingTree(treeUri, docId);
+            Uri target = android.provider.DocumentsContract.createDocument(
+                    cr, dir, "text/csv", uniqueName(cr, dir, source.getName()));
+            if (target == null) throw new java.io.IOException("Could not create the file");
+            copyToUri(source, target);
+        } catch (Exception e) {
+            e.printStackTrace();
+            Toast.makeText(this, "\u274C Copy failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private String uniqueName(ContentResolver cr, Uri dir, String fileName) {
+        String base = fileName;
+        String ext = "";
+        int dot = fileName.lastIndexOf('.');
+        if (dot > 0) {
+            base = fileName.substring(0, dot);
+            ext = fileName.substring(dot);
+        }
+        String candidate = fileName;
+        for (int i = 1; i < 1000 && documentExists(cr, dir, candidate); i++) {
+            candidate = base + "_" + i + ext;
+        }
+        return candidate;
+    }
+
+    private boolean documentExists(ContentResolver cr, Uri dir, String fileName) {
+        Uri children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
+                dir, android.provider.DocumentsContract.getDocumentId(dir));
+        try (Cursor c = cr.query(children,
+                new String[]{"document_id", android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME},
+                null, null, null)) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    if (fileName.equalsIgnoreCase(c.getString(1))) return true;
+                }
+            }
+        } catch (Exception e) {
+            // Provider does not support listing: fall through and let createDocument decide.
+        }
+        return false;
+    }
+
+    private String displayName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri,
+                new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String name = c.getString(0);
+                if (name != null && !name.isEmpty()) return name;
+            }
+        } catch (Exception ignored) {
+            // fall back to the raw URI
+        }
+        return uri.getLastPathSegment() == null ? "the selected file" : uri.getLastPathSegment();
     }
 
     // ------------------------------------------------------------------

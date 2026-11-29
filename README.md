@@ -24,6 +24,8 @@ Everything stays on-device. The app has no network permission and uploads nothin
   - Filter choices are saved as soon as a picker's **OK** is pressed (and by the dialog's **Save** button) in `SharedPreferences`, restored next time, and reused by the scheduled export; a **Reset filters** action clears them.
 - **Scheduled auto-export** — choose a time of day and an interval of *N* days (1 = daily), and the app writes a filtered CSV to
   `Android/data/com.example.notificationexport/files/exports/` (app-specific external storage, so no storage permission is required). A persisted row cursor means a row is exported at most once, so nothing is duplicated between runs; a low-priority notification confirms the save.
+- **Copy the latest export to a folder** — **3b. 📁 Copy Latest Export to Folder** copies the newest `notifications_*.csv` out of the app directory. **Save to Downloads** writes it straight to the public Downloads folder; **Choose Folder** opens the system folder picker for any other location (SD card, Drive, etc.). Existing files are never overwritten: a `_1`, `_2`, … suffix is added instead.
+- **No-capture hint** — when nothing has ever been captured, the status line says it is still waiting for the first notification and the app shows a one-time reminder to check notification access, so an empty log is never mistaken for a working listener.
 - **Listener health monitoring**
   - Status line on the main screen shows *Listening*, *Stale*, or *Disconnected*, plus the timestamp of the last captured notification.
   - Every 30 minutes a background job checks the log. If nothing was captured in the last 30 minutes it posts a **silent probe notification** and waits 8 seconds: if the probe is not captured either, the listener is considered broken and a high-priority alert asks you to re-toggle notification access.
@@ -56,7 +58,8 @@ Everything stays on-device. The app has no network permission and uploads nothin
    - **2a. Export Full CSV History** — share the raw CSV.
    - **2b. 🔍 Filter and Export CSV** — choose a day range (**From** / **To**, defaulting to the whole log), then the app and message filters (**Save** keeps the rules for the scheduled export, **Export Filtered** saves and shares the CSV).
 6. **3. ⏰ Auto-Export Schedule** — enable, set "every N day(s)", pick a time, save. The folder path and next run are shown under the button.
-7. **4. 🗑️ Clear Log History** — pick a cutoff day (default: keep today, delete older), or tick *Clear the entire log instead*. Rows that were never exported trigger an extra warning before deletion.
+7. **3b. 📁 Copy Latest Export to Folder** — copy the newest scheduled CSV to Downloads (default) or a folder you pick.
+8. **4. 🗑️ Clear Log History** — pick a cutoff day (default: keep today, delete older), or tick *Clear the entire log instead*. Rows that were never exported trigger an extra warning before deletion.
 
 > If captures stop unexpectedly (common with aggressive battery savers), disable battery optimization for this app and re-toggle notification access.
 

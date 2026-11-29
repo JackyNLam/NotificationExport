@@ -26,6 +26,7 @@ public final class ScheduleManager {
     public static final String K_NEXT_FIRE = "next_fire_ms";
     public static final String K_EXPORTED_ROWS = "exported_rows";
     public static final String K_LAST_EXPORT_MS = "last_export_ms";
+    public static final String K_LAST_EXPORT_FILE = "last_export_file";
 
     private static final int REQUEST_CODE = 1001;
     public static final String EXPORT_DIR_NAME = "exports";
@@ -77,6 +78,32 @@ public final class ScheduleManager {
 
     public static void setLastExportMillis(Context ctx, long millis) {
         prefs(ctx).edit().putLong(K_LAST_EXPORT_MS, millis).apply();
+    }
+
+    /** File name (inside the export dir) of the newest scheduled export, or "" when none. */
+    public static String getLastExportFileName(Context ctx) {
+        return prefs(ctx).getString(K_LAST_EXPORT_FILE, "");
+    }
+
+    public static void setLastExportFileName(Context ctx, String name) {
+        prefs(ctx).edit().putString(K_LAST_EXPORT_FILE, name).apply();
+    }
+
+    /** Newest export file on disk: the recorded one if it still exists, else the latest by name. */
+    public static File getLatestExportFile(Context ctx) {
+        File dir = getExportDir(ctx);
+        File recorded = new File(dir, getLastExportFileName(ctx));
+        if (recorded.isFile()) return recorded;
+
+        File[] files = dir.listFiles((d, n) ->
+                n.endsWith(".csv") && n.startsWith("notifications_"));
+        if (files == null || files.length == 0) return null;
+        File newest = null;
+        for (File f : files) {
+            // Names carry a sortable yyyy-MM-dd_HHmm stamp.
+            if (newest == null || f.getName().compareTo(newest.getName()) > 0) newest = f;
+        }
+        return newest;
     }
 
     /** Called when the log is cleared: the cursor must restart from zero. */
